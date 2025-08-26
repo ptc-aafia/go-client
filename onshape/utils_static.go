@@ -15,8 +15,10 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"log"
 	"math/rand"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"strconv"
@@ -133,11 +135,16 @@ func GetAddAPIKeysReqHdrsFunc() HdrProcFunc {
 			date := time.Now().UTC().Format(http.TimeFormat)
 
 			if parsedURL, err := url.Parse(req.URL.Path); err == nil {
-				auth := makeAuthKey(req.Method, date, nonce, secretKeyVal, accessKeyVal,
-					req.Header.Get("Content-Type"), parsedURL.Path, queryParams.Encode())
-				httpHeader.Add("Authorization", auth)
-				httpHeader.Add("Date", date)
-				httpHeader.Add("On-Nonce", nonce)
+				if httpHeader.Get("Referer") == "" {
+					auth := makeAuthKey(req.Method, date, nonce, secretKeyVal, accessKeyVal,
+						req.Header.Get("Content-Type"), parsedURL.Path, queryParams.Encode())
+					httpHeader.Add("Authorization", auth)
+					httpHeader.Add("Date", date)
+					httpHeader.Add("On-Nonce", nonce)
+				} else {
+					auth := base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("%v:%v", accessKeyVal, secretKeyVal)))
+					httpHeader.Add("Authorization", fmt.Sprintf("Basic %v", auth))
+				}
 			}
 		}
 	}
@@ -172,7 +179,20 @@ func NewAPIClientFromEnv(hdrProcessors ...HdrProcFunc) (*APIClient, error) {
 	}
 	localHdrProcessors = append(localHdrProcessors, hdrProcessors...)
 	if len(localHdrProcessors) > 0 {
-		cfg.HTTPClient = &http.Client{Transport: APIKeysRoundTripper{Proxied: http.DefaultTransport, HdrProcessors: localHdrProcessors}}
+		cfg.HTTPClient = &http.Client{
+			Transport: APIKeysRoundTripper{Proxied: http.DefaultTransport, HdrProcessors: localHdrProcessors},
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if cfg.Debug {
+					dump, err := httputil.DumpRequestOut(req, true)
+					if err != nil {
+						return err
+					}
+					log.Printf("\n%s\n", string(dump))
+				}
+
+				return nil // Proceed with the redirect
+			},
+		}
 	}
 	return NewAPIClient(cfg), nil
 }
